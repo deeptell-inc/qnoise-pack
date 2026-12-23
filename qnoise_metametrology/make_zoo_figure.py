@@ -86,8 +86,8 @@ def main(n):
 
     # (f) per-gate decay rate versus system size
     p = ax[1, 2]
-    def early(nn, aa):
-        Z = json.load(open(DATA / f"zoo_matchgate_n{nn}.json"))
+    def early(nn, aa, tag=""):
+        Z = json.load(open(DATA / f"zoo_matchgate{tag}_n{nn}.json"))
         ks = sorted({r["k"] for r in Z})
         e = np.array([np.mean([r["eta_needle"] for r in Z if r["a"] == aa and r["k"] == k]) for k in ks])
         sel = [i for i, k in enumerate(ks) if k <= 8]
@@ -100,6 +100,10 @@ def main(n):
             p.plot(nn, early(nn, aa), "o", ms=4 if half else 3, color="tab:green",
                    mfc="tab:green" if half else "none",
                    label={True: "free fermion, $f$=1/2", False: "free fermion, $f$>1/2"}[half] if nn == sizes[0] and aa in (nn // 2, nn // 2 + 1) else None)
+    for nn in sizes:                    # control: Haar-random Gaussian blocks
+        if (DATA / f"zoo_matchgate_haar_n{nn}.json").exists():
+            p.plot(nn + 0.25, early(nn, nn // 2, "_haar"), "^", ms=4, color="tab:olive",
+                   label="Haar-Gaussian blocks, $f$=1/2" if nn == sizes[0] else None)
     xx = np.linspace(7.5, 18.5, 100)
     p.plot(xx, -np.log(1 - 2 / xx), "-", color="tab:green", lw=0.8, label=r"$-\ln(1-2/n)$")
     af = json.load(open(DATA / "alpha_fits.json"))

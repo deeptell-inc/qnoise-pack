@@ -1,9 +1,8 @@
 #!/usr/bin/env python
 """Circuit-level bootstrap CIs and fit-window sensitivity for the alpha fits.
 
-Referee request (Nature-style report, item 3): the quoted
-alpha = 0.142 +/- 0.014 is the mean/SD over 12 descriptive fits, not an
-ensemble confidence interval.  This script supplies both missing pieces:
+The mean and standard deviation over the twelve descriptive fits are not an
+ensemble confidence interval.  This script supplies the two missing pieces:
 
   1. Nonparametric bootstrap over circuit realizations.  Within each
      (n, a) cell, the per-t circuit sets are resampled with replacement
@@ -109,7 +108,21 @@ def main():
     glo, ghi = np.percentile(grand, [2.5, 97.5])
     out["grand_mean"] = dict(
         point=float(np.mean([c["alpha"] for c in out["cells"]])),
+        sd=float(np.std([c["alpha"] for c in out["cells"]])),
         ci_lo=float(glo), ci_hi=float(ghi), boot_sd=float(np.std(grand)))
+    # the same summary with the largest size left out
+    keep = [i for i, c in enumerate(out["cells"]) if c["n"] != 18]
+    g10 = np.mean([boot_matrix[i][:m] for i in keep], axis=0)
+    lo10, hi10 = np.percentile(g10, [2.5, 97.5])
+    a10 = [out["cells"][i]["alpha"] for i in keep]
+    out["grand_mean_without_n18"] = dict(
+        n_cells=len(keep), point=float(np.mean(a10)), sd=float(np.std(a10)),
+        ci_lo=float(lo10), ci_hi=float(hi10),
+        windows={(str(w) if w else "full"): float(np.mean(
+            [out["cells"][i]["windows"][str(w) if w else "full"] for i in keep]))
+            for w in WINDOWS})
+    print(f"without n=18: {np.mean(a10):.4f} +/- {np.std(a10):.4f} "
+          f"CI=[{lo10:.4f},{hi10:.4f}]")
     for w in WINDOWS:
         key = str(w) if w else "full"
         vals = [c["windows"][key] for c in out["cells"]

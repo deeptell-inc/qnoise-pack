@@ -83,7 +83,12 @@ def reduced_density(state, n, a):
 
 def qfi_from_states(rho, drho, tol=1e-10):
     """QFI = 2 sum |<i|drho|j>|^2 / (l_i + l_j)."""
-    lam, vec = np.linalg.eigh(rho)
+    try:
+        lam, vec = np.linalg.eigh(rho)
+    except np.linalg.LinAlgError:
+        # some LAPACK builds reject the ZHEEVD workspace at dimension 4096
+        from scipy.linalg import eigh
+        lam, vec = eigh(rho, driver="evr")
     d = vec.conj().T @ drho @ vec
     denom = lam[:, None] + lam[None, :]
     mask = denom > tol

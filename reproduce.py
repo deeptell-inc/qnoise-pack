@@ -80,7 +80,7 @@ def main():
     quoted = {(8, 6): 0.148, (8, 5): 0.124, (10, 6): 0.158, (10, 8): 0.135,
               (12, 8): 0.146, (12, 9): 0.133, (14, 8): 0.172, (14, 10): 0.128,
               (16, 10): 0.149, (16, 12): 0.124,
-              (18, 10): 0.148, (18, 12): 0.141}
+              (18, 10): 0.158, (18, 12): 0.139}
     alphas = []
     for fn, alist in [("results_oneshot_n8_x0.json", [5, 6]),
                       ("lean_oneshot_n10.json", [6, 8]),
@@ -94,7 +94,8 @@ def main():
             al = fit_eta(recs, a)
             alphas.append(al)
             check(f"alpha n={n} a={a}", al, quoted[(n, a)], 0.003)
-    check("mean alpha", float(np.mean(alphas)), 0.142, 0.004)
+    check("mean alpha", float(np.mean(alphas)), 0.1428, 0.002)
+    check("mean alpha without n=18", float(np.mean(alphas[:10])), 0.1417, 0.002)
 
     # ---- 3. purity rates (A-restricted, window t in [4,16]) ------------
     for fn, alist, exp in [("family_oneshot_n10.json", [6, 8], [.285, .282]),
@@ -187,19 +188,100 @@ def main():
           cell(32, 100000, 0.0)["rel_err_theta"]
           / cell(6, 100000, 0.0)["rel_err_theta"], 4.060, 0.05)
 
-    # ---- 8b. S*_id interpolation (SM-E table, coverage gap G3) ---------
-    recs = json.load(open(DATA / "noise_recovery_n10_a5.json"))
-    sstar_expected = {2: 6874, 6: 2653, 12: 2581, 16: 2607, 32: 2264}
-    for t, exp in sstar_expected.items():
-        row = sorted([(r["S"], r["p_identify"]) for r in recs
-                      if r["t"] == t and r["q"] == 0.0])
-        Ss = np.array([x[0] for x in row], float)
-        Ps = np.array([x[1] for x in row])
-        i = int(np.argmax(Ps >= 0.5))
-        s = np.interp(0.5, [Ps[i - 1], Ps[i]],
-                      np.log10([Ss[i - 1], Ss[i]])) if i > 0 \
-            else np.log10(Ss[0])
-        check(f"S*_id t={t}", float(10 ** s), exp, exp * 0.02)
+    # ---- 8b. identification thresholds on the fine shot grid (App. E) --
+    th = {r["t"]: r for r in json.load(open(DATA / "protocol_threshold_n10_a5.json"))}
+    for t, s50, s90, c in [(6, 2009, 6863, 1722), (12, 1991, 4053, 679),
+                           (16, 1836, 3626, 607), (32, 1885, 3734, 515)]:
+        check(f"S*_id (P_id=0.5) t={t}", th[t]["S50_sim"], s50, s50 * 0.01)
+        check(f"S (P_id=0.9) t={t}", th[t]["S90_sim"], s90, s90 * 0.01)
+        fin = [x for x in th[t]["chernoff_known_refs"] if np.isfinite(x)]
+        check(f"Chernoff count, known references, t={t}", float(np.median(fin)), c, c * 0.01)
+        check(f"noisy-reference estimate / simulated (0.5) t={t}",
+              th[t]["S50_pred"] / th[t]["S50_sim"], 1.45, 0.15)
+        check(f"noisy-reference estimate / simulated (0.9) t={t}",
+              th[t]["S90_pred"] / th[t]["S90_sim"], 1.24, 0.07)
+    check("S*_id t=2", th[2]["S50_sim"], 2679, 27)
+    check("P_id=0.9 not reached at t=2", float(np.isnan(th[2]["S90_sim"])), 1, 0)
+    check("full-rank circuits t=6", float(sum(np.isfinite(th[6]["chernoff_known_refs"]))), 6, 0)
+    check("full-rank circuits t=2", float(sum(np.isfinite(th[2]["chernoff_known_refs"]))), 0, 0)
+
+    # ---- 8b'. finite-difference bias and asymmetric readout (App. E) ---
+    run([PY, PKG / "protocol_robustness.py", "--selftest"])
+    pb = json.load(open(DATA / "protocol_bias_n10_a5.json"))
+    check("calibration factor sin(2d)/2d", pb["calibration_factor"], 0.99335, 1e-5)
+    check("odd-term bias of the estimate", pb["odd_term_rel_bias"], 0.00502, 1e-5)
+    bs = {r["t"]: r for r in pb["summary"]}
+    for t, med, p90 in [(0, .0050, .0050), (12, .0050, .0050), (16, .0050, .0072), (32, .0098, .0243)]:
+        check(f"estimate bias median t={t}", bs[t]["median_abs"], med, 2e-4)
+        check(f"estimate bias 90th percentile t={t}", bs[t]["p90_abs"], p90, 2e-4)
+    check("estimate bias maximum", max(r["max_abs"] for r in pb["summary"]), 0.0507, 5e-4)
+    pa = {(r["t"], r["model"], r["S"]): r for r in json.load(open(DATA / "protocol_asym_n10_a5.json"))}
+    for t, pid, err in [(0, .337, .253), (6, .912, .065), (16, 1.0, .141), (32, 1.0, .313)]:
+        check(f"symmetric readout P_id t={t}", pa[(t, "sym_0.02", 10000)]["p_identify"], pid, 1e-3)
+        check(f"symmetric readout error t={t}", pa[(t, "sym_0.02", 100000)]["rel_err_theta"], err, 1e-3)
+        for mdl in ("asym_0.005_0.035", "asym_0_0.04"):
+            check(f"{mdl} - symmetric, P_id t={t}",
+                  pa[(t, mdl, 10000)]["p_identify"] - pa[(t, "sym_0.02", 10000)]["p_identify"], 0, 0.0055)
+            check(f"{mdl} - symmetric, error t={t}",
+                  pa[(t, mdl, 100000)]["rel_err_theta"] - pa[(t, "sym_0.02", 100000)]["rel_err_theta"], 0, 0.0175)
+
+    # ---- 8b''. depolarizing gate noise (App. E) -------------------------
+    dp = {}
+    for p_ in ("0.0", "0.001", "0.003", "0.01"):
+        for r in json.load(open(DATA / f"protocol_depol_n10_a5_p{p_}.json")):
+            dp[(p_, r["t"], r["S"], r["q"])] = r
+    dev, fr, er, agree = [], [], [], 0
+    for p_ in ("0.001", "0.003", "0.01"):
+        for t in (0, 2, 6, 12, 16, 32):
+            r, r0 = dp[(p_, t, 10000, 0.0)], dp[("0.0", t, 10000, 0.0)]
+            dev.append(r["contrast"] / np.exp(-0.75 * float(p_) * (10 * r["blocks"] - 5)) - 1)
+            fr.append(r["fqa"] / r0["fqa"] / r["contrast"] ** 2)
+            er.append(r["eta_needle"] / r0["eta_needle"])
+            if t >= 6:
+                for S_ in (10000, 100000):
+                    for lvl, key in ((0.5, "S50_sim"), (0.9, "S90_sim")):
+                        agree += (dp[(p_, t, S_, 0.0)]["p_identify"] >= lvl) == \
+                                 (S_ >= th[t][key] / r["contrast"] ** 2)
+    check("depol: largest |c / exp(-3 lambda_eff / 4) - 1|", float(np.max(np.abs(dev))), 0.0066, 0.0005)
+    check("depol: F_Q^A ratio / c^2, smallest", min(fr), 0.861, 0.002)
+    check("depol: F_Q^A ratio / c^2, largest", max(fr), 1.045, 0.002)
+    check("depol: eta ratio, smallest", min(er), 0.943, 0.002)
+    check("depol: eta ratio, largest", max(er), 1.152, 0.002)
+    check("depol: threshold-scaling comparisons that agree (of 48)", float(agree), 48, 0)
+    for p_, t, lam, c, pid4, pid5, err5 in [
+            ("0.0", 6, 0, 1, .950, .985, .056), ("0.0", 12, 0, 1, 1.0, 1.0, .092),
+            ("0.0", 16, 0, 1, 1.0, 1.0, .115), ("0.0", 32, 0, 1, 1.0, 1.0, .258),
+            ("0.001", 12, .13, .910, 1.0, 1.0, .102), ("0.001", 16, .17, .884, 1.0, 1.0, .129),
+            ("0.001", 6, .07, .952, .944, .985, .058), ("0.001", 32, .33, .784, 1.0, 1.0, .321),
+            ("0.003", 6, .21, .864, .912, .985, .064), ("0.003", 12, .39, .754, 1.0, 1.0, .124),
+            ("0.003", 16, .51, .690, .985, 1.0, .162), ("0.003", 32, .99, .481, .665, 1.0, .457),
+            ("0.01", 6, .70, .613, .771, .985, .091), ("0.01", 12, 1.30, .390, .344, 1.0, .226),
+            ("0.01", 16, 1.70, .289, .148, 1.0, .357), ("0.01", 32, 3.30, .087, .065, .121, .516)]:
+        r4, r5 = dp[(p_, t, 10000, 0.0)], dp[(p_, t, 100000, 0.0)]
+        check(f"depol p={p_} t={t}: expected faults", r4["expected_faults"], lam, 0.005)
+        check(f"depol p={p_} t={t}: contrast", r4["contrast"], c, 0.001)
+        check(f"depol p={p_} t={t}: P_id at 1e4", r4["p_identify"], pid4, 0.001)
+        check(f"depol p={p_} t={t}: P_id at 1e5", r5["p_identify"], pid5, 0.001)
+        check(f"depol p={p_} t={t}: error at 1e5", r5["rel_err_theta"], err5, 0.001)
+    for t, v in [(6, .840), (12, .967), (16, .931)]:
+        check(f"depol p=0.003 with 2% readout, t={t}", dp[("0.003", t, 10000, 0.02)]["p_identify"], v, 0.001)
+    for p_, errs in [("0.0", (.173, .255, .363, .514)), ("0.001", (.182, .275, .400, .515)),
+                     ("0.003", (.200, .328, .480, .511)), ("0.01", (.342, .548, .533, .579))]:
+        for t, e in zip((6, 12, 16, 32), errs):
+            check(f"depol p={p_} t={t}: error at 1e4", dp[(p_, t, 10000, 0.0)]["rel_err_theta"], e, 0.001)
+    r5 = [dp[(p_, t, 100000, 0.0)]["rel_err_theta"] * dp[(p_, t, 10000, 0.0)]["contrast"]
+          / dp[("0.0", t, 100000, 0.0)]["rel_err_theta"] - 1
+          for p_ in ("0.001", "0.003", "0.01") for t in (6, 12, 16)]
+    check("depol: error x c / noiseless error - 1 at 1e5, window, largest", max(r5), 0.02, 0.01)
+    check("depol: error x c / noiseless error - 1 at 1e5, window, smallest", min(r5), -0.10, 0.01)
+    check("480-trial baseline: error ratio t=32/t=6 at 1e4",
+          dp[("0.0", 32, 10000, 0.0)]["rel_err_theta"] / dp[("0.0", 6, 10000, 0.0)]["rel_err_theta"], 2.97, 0.02)
+    check("480-trial baseline: error ratio t=32/t=6 at 1e5",
+          dp[("0.0", 32, 100000, 0.0)]["rel_err_theta"] / dp[("0.0", 6, 100000, 0.0)]["rel_err_theta"], 4.64, 0.02)
+    check("depol: two-qubit gates per block", float(np.mean([r["twoq_per_block"] for r in dp.values()])), 51.5, 0.1)
+    check("depol: trials per entry", float(min(r["trials"] for r in dp.values())), 480, 0)
+    check("depol: P_id change at t<=2", max(abs(dp[(p_, t, S_, 0.0)]["p_identify"] - dp[("0.0", t, S_, 0.0)]["p_identify"])
+          for p_ in ("0.001", "0.003", "0.01") for t in (0, 2) for S_ in (10000, 100000)), 0.004, 0.001)
 
     # ---- 8c. f=0.8 noise contrast (coverage gap G5) --------------------
     recs = json.load(open(DATA / "noise_recovery_n10_a8.json"))
@@ -312,11 +394,24 @@ def main():
     # ---- 10c. alpha robustness: bootstrap CI + fit-window (SM-C) -------
     ar = json.load(open(DATA / "alpha_robustness.json"))
     g = ar["grand_mean"]
-    check("bootstrap grand mean alpha", g["point"], 0.1422, 0.002)
-    check("bootstrap grand CI lo", g["ci_lo"], 0.130, 0.003)
-    check("bootstrap grand CI hi", g["ci_hi"], 0.148, 0.003)
+    check("bootstrap grand mean alpha", g["point"], 0.1428, 0.001)
+    check("SD of the twelve fits", g["sd"], 0.0143, 0.0005)
+    check("bootstrap grand CI lo", g["ci_lo"], 0.1369, 0.001)
+    check("bootstrap grand CI hi", g["ci_hi"], 0.1488, 0.001)
+    g10 = ar["grand_mean_without_n18"]
+    check("ten fits without n=18: mean", g10["point"], 0.1417, 0.001)
+    check("ten fits without n=18: SD", g10["sd"], 0.0149, 0.0005)
+    check("ten fits without n=18: CI lo", g10["ci_lo"], 0.1350, 0.001)
+    check("ten fits without n=18: CI hi", g10["ci_hi"], 0.1486, 0.001)
+    for key, exp in [("16", 0.1227), ("24", 0.1308), ("32", 0.1373)]:
+        check(f"ten fits without n=18: window t<={key}", g10["windows"][key], exp, 0.001)
+    c18 = {c["a"]: c for c in ar["cells"] if c["n"] == 18}
+    for a_, lo, hi in [(10, 0.1375, 0.1718), (12, 0.1349, 0.1433)]:
+        check(f"n=18 a={a_} circuits", float(c18[a_]["n_circuits"]), 8, 0)
+        check(f"n=18 a={a_} bootstrap CI lo", c18[a_]["ci_lo"], lo, 0.001)
+        check(f"n=18 a={a_} bootstrap CI hi", c18[a_]["ci_hi"], hi, 0.001)
     wmeans = {w["t_max"]: w["mean_alpha"] for w in ar["windows_t_max"]}
-    for key, exp in [("16", 0.1224), ("24", 0.1320), ("32", 0.1378)]:
+    for key, exp in [("16", 0.1237), ("24", 0.1324), ("32", 0.1385)]:
         check(f"window t<={key} mean alpha", wmeans[key], exp, 0.002)
 
     # ---- 10d. per-setting FI distribution vs needle proxy (SM-C) -------
@@ -343,6 +438,10 @@ def main():
           0.9523, 0.001)
     check("frontier B K=1023", float(rf[(1023, 4096)]["budget"]),
           175992832, 1)
+    B5 = 1e5 * 1023 * (2 * 20 + 2) + 1e5      # same budget formula at 1e5 shots
+    check("budget at 1e5 shots, K=1023 (1e9 shots)", B5 / 1e9, 4.30, 0.01)
+    check("budget ratio 1e5 / 4096 shots", B5 / rf[(1023, 4096)]["budget"], 24.4, 0.05)
+    check("wall-clock at 100 kHz (hours)", B5 / 1e5 / 3600, 11.9, 0.1)
 
     # ---- 10c. feasibility unit conversion (asserts inside the script) ---
     run([PY, PKG / "feasibility_units.py"], cwd=ROOT)
@@ -433,6 +532,39 @@ def main():
         check(f"zoo matchgate rate vs benchmark -ln(1-2/n) n={n_}",
               r_ / float(-np.log(1 - 2 / n_)), 1.0, 0.12)
 
+    # ---- 10g. free-fermion rates: brickwork vs Haar-random Gaussian blocks
+    run([PY, PKG / "matchgate_rates.py"])
+    mr = {(r["n"], r["a"], r["blocks"]): r for r in json.load(open(DATA / "zoo_matchgate_rates.json"))}
+    for n_, eb, eh in [(8, 0.299, 0.275), (10, 0.218, 0.205), (12, 0.190, 0.189), (14, 0.142, 0.178)]:
+        for blocks, exp in (("brickwork", eb), ("haar", eh)):
+            r_ = mr[(n_, n_ // 2, blocks)]
+            check(f"free-fermion rate n={n_} f=0.5 {blocks}", r_["rate"], exp, 0.001)
+            check(f"benchmark inside bootstrap interval n={n_} {blocks}",
+                  float(r_["ci_lo"] <= r_["benchmark"] <= r_["ci_hi"]), 1, 0)
+    half = [r for r in mr.values() if r["a"] * 2 == r["n"]]
+    hw = [(r["ci_hi"] - r["ci_lo"]) / 2 / r["rate"] for r in half]
+    check("narrowest bootstrap half-width at f=0.5", min(hw), 0.16, 0.01)
+    check("widest bootstrap half-width at f=0.5", max(hw), 0.40, 0.01)
+    for blocks, lo, hi in (("brickwork", 1.17, 1.33), ("haar", 1.13, 1.32)):
+        rr = [r["ratio"] for r in mr.values() if r["a"] * 2 > r["n"] and r["blocks"] == blocks]
+        check(f"larger-f excess over benchmark, smallest, {blocks}", min(rr), lo, 0.006)
+        check(f"larger-f excess over benchmark, largest, {blocks}", max(rr), hi, 0.006)
+    check("Haar-Gaussian rate/benchmark, smallest", min(mr[(n_, n_ // 2, "haar")]["ratio"] for n_ in (8, 10, 12, 14)), 0.92, 0.006)
+    check("Haar-Gaussian rate/benchmark, largest", max(mr[(n_, n_ // 2, "haar")]["ratio"] for n_ in (8, 10, 12, 14)), 1.15, 0.006)
+    nreal = 0
+    for n_ in (8, 10, 12, 14):
+        for tag in ("", "_haar"):
+            z0 = [r for r in json.load(open(DATA / f"zoo_matchgate{tag}_n{n_}.json")) if r["k"] == 0]
+            nreal += len(z0)
+            check(f"rank = 2a in every realization, n={n_}{tag}",
+                  float(all(r["gram_rank"] == 2 * r["a"] for r in z0)), 1, 0)
+    check("free-fermion realizations", float(nreal), 272, 0)
+    zh10 = json.load(open(DATA / "zoo_matchgate_haar_n10.json"))
+    for a_, eta, fq in [(5, 0.370, 0.529), (6, 0.329, 0.634), (8, 0.280, 0.820)]:
+        z0 = [r for r in zh10 if r["a"] == a_ and r["k"] == 0]
+        check(f"Haar-Gaussian eta n=10 a={a_}", float(np.mean([r["eta_needle"] for r in z0])), eta, 0.002)
+        check(f"Haar-Gaussian F_Q^A/F_Q n=10 a={a_}", float(np.mean([r["fqa"] for r in z0])) / 4, fq, 0.002)
+
     # ---- 11. figures regenerate ----------------------------------------
     run([PY, PKG / "make_figures.py", "--data", DATA, "--out",
          ROOT / "figures"], cwd=ROOT)
@@ -452,6 +584,14 @@ def main():
         run([PY, "branch_tree.py", "--n", "100", "--tmax", "32",
              "--seeds", "24", "--out", "branchtree24"])
         run([PY, "alpha_robustness.py"])
+        for n_, sd_, al in ((8, 16, "4 5 6"), (10, 16, "5 6 8"), (12, 8, "6 7 10"), (14, 8, "7 8")):
+            run([PY, "scrambler_zoo.py", "--exp", "matchgate_haar", "--n", n_, "--seeds", sd_,
+                 "--a", *al.split(), "--out", DATA / f"zoo_matchgate_haar_n{n_}.json"])
+        run([PY, PKG / "protocol_robustness.py", "--part", "bias"], cwd=DATA)
+        run([PY, PKG / "protocol_robustness.py", "--part", "asym", "--t", 0, 6, 16, 32], cwd=DATA)
+        run([PY, PKG / "protocol_robustness.py", "--part", "threshold", "--t", 2, 6, 12, 16, 32], cwd=DATA)
+        for p_ in (0, 0.001, 0.003, 0.01):
+            run([PY, PKG / "protocol_robustness.py", "--part", "depol", "--p", p_], cwd=DATA)
         run([PY, "setting_distribution.py"])
         run([PY, "resource_frontier.py"])
 

@@ -51,8 +51,9 @@ def measure(x_true, weights, S, q, rng):
     return x + rng.normal(0.0, 1.0, x.shape) * sig
 
 
-def run_cell(n, a, t, seed, S_list, q_list, delta=0.1, theta_sig=0.05,
-             n_trials=20):
+def circuit_states(n, t, a, seed):
+    """Blocks of the one-shot circuit and the states u0 = U|0>, u_mu = U G_mu|0>
+    for the dictionary {X_i, Y_i} (G_mu|0..0> = (1 or 1j) * |bit i flipped>)."""
     from qiskit.quantum_info import Statevector as SV
     rng = np.random.default_rng([seed, t, a, 0])
     blocks = synth_blocks(n, t, max(t, 1), rng)
@@ -65,28 +66,24 @@ def run_cell(n, a, t, seed, S_list, q_list, delta=0.1, theta_sig=0.05,
     psi0 = np.zeros(2 ** n, dtype=complex)
     psi0[0] = 1.0
     u0 = evolve_all(psi0)
-    # dictionary {X_i, Y_i}: G_mu|0..0> = (1 or 1j) * |bit i flipped>
     u_mu = []
     for i in range(n):
         for ph in (1.0, 1j):
             w = np.zeros(2 ** n, dtype=complex)
             w[1 << i] = ph
             u_mu.append(evolve_all(w))
-    m = len(u_mu)
+    return blocks, u0, u_mu
 
-    # exact features at theta = +/- delta for every encoder, plus theta_sig
-    weights = pauli_weights(a)
 
-    def phi(mu, th):
-        return np.cos(th) * u0 - 1j * np.sin(th) * u_mu[mu]
-
-    feats_p = np.array([exact_features(phi(mu, delta), n, a)
-                        for mu in range(m)])
-    feats_m = np.array([exact_features(phi(mu, -delta), n, a)
-                        for mu in range(m)])
+def run_trials(feat, m, weights, S_list, q_list, noise_rng, delta=0.1,
+               theta_sig=0.05, n_trials=20, measure=measure):
+    """Stages 1-3 for one circuit.  feat(mu, theta) returns the exact Pauli
+    expectations on A when generator mu encodes theta; measure adds the
+    observation noise."""
+    feats_p = np.array([feat(mu, delta) for mu in range(m)])
+    feats_m = np.array([feat(mu, -delta) for mu in range(m)])
 
     results = {}
-    noise_rng = np.random.default_rng([seed, t, a, 99])
     for S in S_list:
         for q in q_list:
             succ, rel_err = 0, []
@@ -108,13 +105,25 @@ def run_cell(n, a, t, seed, S_list, q_list, delta=0.1, theta_sig=0.05,
                 # estimation with the identified generator's best setting
                 s_hat = R_cal[mu_hat]
                 jstar = int(np.argmax(np.abs(s_hat)))
-                x_th = exact_features(phi(mu_true, theta_sig), n, a)
-                x0 = exact_features(phi(mu_true, 0.0), n, a)
+                x_th = feat(mu_true, theta_sig)
+                x0 = feat(mu_true, 0.0)
                 meas = measure(x_th - x0, weights, S, q, noise_rng)
                 th_hat = meas[jstar] / s_hat[jstar]
                 rel_err.append(abs(abs(th_hat) - theta_sig) / theta_sig)
             results[(S, q)] = (succ / n_trials, float(np.median(rel_err)))
     return results
+
+
+def run_cell(n, a, t, seed, S_list, q_list, delta=0.1, theta_sig=0.05,
+             n_trials=20):
+    _, u0, u_mu = circuit_states(n, t, a, seed)
+
+    def feat(mu, th):
+        return exact_features(np.cos(th) * u0 - 1j * np.sin(th) * u_mu[mu], n, a)
+
+    noise_rng = np.random.default_rng([seed, t, a, 99])
+    return run_trials(feat, len(u_mu), pauli_weights(a), S_list, q_list,
+                      noise_rng, delta, theta_sig, n_trials)
 
 
 def main():

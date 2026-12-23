@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qnoise-pack"
-version = "1.3.0"
-description = "Meta-metrology of scrambled signals: learnability phase diagram in (magic, access) — code and data for 'Magic, not scrambling, decides what you can learn'"
+version = "1.4.0"
+description = "Code, data, and reproduction driver for 'Identifiability and Pauli-setting concentration of metrological signals across scrambler families'"
 authors = [
   { name = "Hikaru Wakaura", email = "h.wakaura@qiri.co.jp" },
   { name = "Taiki Tanimae", email = "t.tanimae@qiri.co.jp" },

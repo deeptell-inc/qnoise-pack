@@ -12,6 +12,9 @@ effective number of settings m_eff, Gram rank of the {X_i, Y_i} dictionary):
               gates, both on the Neel state.
   matchgate : free-fermion (matchgate) blocks interleaved with k CZ gates
               (non-Gaussian doping), on the vacuum.
+  matchgate_haar : the same with each block replaced by a Haar-random
+              fermionic Gaussian unitary (the ensemble assumed by the
+              degree-chain benchmark).
 
 The response is computed exactly: for G^2 = 1 and a basis state |psi0>,
 d/dtheta U e^{-i theta G}|psi0> at theta=0 is -i U G|psi0>, so
@@ -30,7 +33,7 @@ import json
 import time
 
 import numpy as np
-from scipy.stats import unitary_group
+from scipy.stats import special_ortho_group, unitary_group
 
 from prototype_phase_diagram import pauli_coeffs, qfi_from_states
 
@@ -69,6 +72,41 @@ def matchgate(rng):
     U[np.ix_([0, 3], [0, 3])] = A
     U[np.ix_([1, 2], [1, 2])] = B
     return U
+
+
+def givens_angles(O):
+    """Rotations (mu, phi) on rows mu, mu+1 with G_K ... G_1 O = 1,
+    G = [[cos, sin], [-sin, cos]]; exists for every O in SO(N)."""
+    O = O.copy()
+    out = []
+    for c in range(len(O) - 1):
+        for r in range(len(O) - 1, c, -1):
+            phi = np.arctan2(O[r, c], O[r - 1, c])
+            cs, sn = np.cos(phi), np.sin(phi)
+            O[[r - 1, r]] = np.array([[cs, sn], [-sn, cs]]) @ O[[r - 1, r]]
+            out.append((r - 1, phi))
+    assert np.allclose(O, np.eye(len(O)), atol=1e-9)
+    return out
+
+
+def haar_gaussian_block(S, n, rng, O=None):
+    """Haar-random fermionic Gaussian unitary applied to the batch S, as
+    n(2n-1) rotations exp(phi/2 gamma_mu gamma_mu+1) between neighbouring
+    Majorana operators (0-indexed mu): exp(i phi/2 Z_j) for mu = 2j and
+    exp(i phi/2 X_j X_j+1) for mu = 2j+1.  The unitary acts as
+    U gamma_nu U^dag = sum_mu O[nu, mu] gamma_mu."""
+    if O is None:
+        O = special_ortho_group.rvs(2 * n, random_state=rng)
+    idx = np.arange(2 ** n)
+    XX = np.fliplr(np.eye(4)).astype(complex)
+    for mu, phi in givens_angles(O):
+        j = mu // 2
+        if mu % 2 == 0:
+            S = S * np.exp(0.5j * phi * (1 - 2 * ((idx >> j) & 1)))
+        else:
+            S = apply2(S, np.cos(phi / 2) * np.eye(4) + 1j * np.sin(phi / 2) * XX,
+                       j, j + 1, n)
+    return S
 
 
 GATES = {"haar": haar2, "clifford": clifford2, "u1": u1_gate,
@@ -196,12 +234,13 @@ def exp_u1(n, seeds, a_list, depths):
     return recs
 
 
-def exp_matchgate(n, seeds, a_list, k_list, block_depth=None):
-    """Gaussian block (brickwork of matchgates) -> record -> CZ -> block ..."""
-    block_depth = block_depth or 2 * n
+def exp_matchgate(n, seeds, a_list, k_list, block_depth=None, haar=False):
+    """Gaussian block -> record -> CZ -> block ...  The block is a brickwork
+    of matchgates (default) or one Haar-random Gaussian unitary (haar=True)."""
+    block_depth = 1 if haar else block_depth or 2 * n
     recs = []
     for seed in range(seeds):
-        rng = np.random.default_rng([seed, n, 33])
+        rng = np.random.default_rng([seed, n, 35 if haar else 33])
         S = initial_batch(n, [0] * n)
         layer = 0
         for k in range(max(k_list) + 1):
@@ -209,11 +248,13 @@ def exp_matchgate(n, seeds, a_list, k_list, block_depth=None):
                 i = int(rng.integers(n - 1))
                 S = apply2(S, CZ, i, i + 1, n)
             for _ in range(block_depth):
-                S = brick_layer(S, layer, n, matchgate, rng)
+                S = (haar_gaussian_block(S, n, rng) if haar
+                     else brick_layer(S, layer, n, matchgate, rng))
                 layer += 1
             if k in k_list:
                 for a in a_list:
-                    recs.append(dict(exp="matchgate", gate="matchgate+CZ", n=n,
+                    recs.append(dict(exp="matchgate_haar" if haar else "matchgate",
+                                     gate="haargauss+CZ" if haar else "matchgate+CZ", n=n,
                                      a=a, place="near", k=k, seed=seed,
                                      **observe(S, list(range(a)), n)))
     return recs
@@ -296,13 +337,24 @@ def selftest():
     s = pauli_coeffs(R[0], 6).reshape(-1).real * 2 ** 6
     nz = np.abs(s[np.abs(s) > 1e-9])
     assert np.allclose(nz, 2.0), nz[:5]
-    print("selftest PASSED (5 checks)")
+
+    # 6. the rotation network realizes its target O in SO(2n) (dense, n = 4)
+    from free_fermion_theory import majoranas
+    n = 4
+    O = special_ortho_group.rvs(2 * n, random_state=rng)
+    U = haar_gaussian_block(np.eye(2 ** n, dtype=complex), n, rng, O=O).T
+    g = majoranas(n)
+    for nu in range(2 * n):
+        img = U @ g[nu] @ U.conj().T
+        assert np.abs(img - sum(O[nu, mu] * g[mu] for mu in range(2 * n))).max() < 1e-10
+    print("selftest PASSED (6 checks)")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--exp", choices=["brickwork", "u1", "matchgate", "haar"])
+    ap.add_argument("--exp", choices=["brickwork", "u1", "matchgate",
+                                       "matchgate_haar", "haar"])
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--seeds", type=int, default=16)
     ap.add_argument("--a", type=int, nargs="*")
@@ -319,9 +371,10 @@ def main():
     elif args.exp == "u1":
         recs = exp_u1(n, args.seeds, a_list,
                       [0, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128])
-    elif args.exp == "matchgate":
+    elif args.exp in ("matchgate", "matchgate_haar"):
         recs = exp_matchgate(n, args.seeds, a_list,
-                             [0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32])
+                             [0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32],
+                             haar=args.exp == "matchgate_haar")
     else:
         recs = exp_haar_reference(n, args.seeds, a_list)
     out = args.out or f"zoo_{args.exp}_n{n}.json"

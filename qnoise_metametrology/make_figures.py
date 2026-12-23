@@ -162,11 +162,11 @@ def fig3(data, out):
                     color=color, alpha=0.6)
     tt = np.linspace(0, 64, 300)
     ax.semilogy(tt, np.exp(-np.log(4 / 3) / 2 * tt), "k--", lw=1.5,
-                label=r"branching-bound rate $e^{-t\,\ln(4/3)/2}$")
+                label=r"branching benchmark $e^{-t\,\ln(4/3)/2}$")
     ax.set_xlabel("$t$ ($T$ gates)")
     ax.set_ylabel(r"$\eta_{\rm needle}(t)/\eta_{\rm needle}(0)$")
     ax.set_ylim(2e-4, 2)
-    ax.set_title("(a) collapse vs branching-bound rate, $n = 8$–$18$")
+    ax.set_title("(a) decay vs branching benchmark, $n = 8$–$18$")
     ax.legend(loc="lower left")
     ax = axes[1]
     for (n, mode) in sorted({(r["n"], r["mode"]) for r in fits}):
@@ -184,7 +184,7 @@ def fig3(data, out):
                     mfc="none", color="gray",
                     label="family" if (n, a) == (10, 6) else None)
     ax.axhline(np.log(4 / 3) / 2, color="k", lw=1.5, ls="--")
-    ax.text(0.56, 0.148, r"$\ln(4/3)/2 = 0.144$")
+    ax.text(0.655, 0.165, r"$\ln(4/3)/2 = 0.144$")
     ax.axhline(np.log(4 / 3) / 4, color="gray", lw=1, ls=":")
     ax.set_xlabel("$f = |A|/n$")
     ax.set_ylabel(r"$\alpha$ (per $T$ gate)")

@@ -10,6 +10,14 @@
               (known references: Chernoff exponent; estimated references).
   depol     : single-qubit depolarizing noise of probability p on every qubit
               after every Clifford+T block, by exact density-matrix evolution.
+  dthresh   : the identification threshold and the estimation error under
+              that noise, on a fine grid of shot counts.  --depth D replaces
+              the global Clifford blocks by D brickwork layers of two-qubit
+              Cliffords; --gate-q places the noise at the two-qubit gates.
+  contrast  : the contrast, F_Q^A and eta_needle under noise without shot
+              noise, at other sizes (--gens restricts the generators that
+              are evolved) and with the noise placed after every two-qubit
+              gate on its two qubits (--gate-q) instead of after every block.
 
 For G^2 = 1 the encoded state is cos(th) u0 - i sin(th) u_mu, so every Pauli
 expectation is exactly
@@ -24,6 +32,10 @@ Usage (writes protocol_<part>_n{n}_a{a}.json in the working directory):
   python protocol_robustness.py --selftest
   python protocol_robustness.py --part bias
   python protocol_robustness.py --part depol --p 0.003
+  python protocol_robustness.py --part dthresh --p 0.01 --t 6 12 16
+  python protocol_robustness.py --part contrast --n 12 --a 6 --seeds 4 --t 6 16 --gens 0 3 8 11 --p 0.01
+  python protocol_robustness.py --part contrast --seeds 4 --t 6 16 --gens 0 3 6 9 --gate-q 0.001
+  python protocol_robustness.py --part dthresh --depth 4 --t 6 --gate-q 0.001
 """
 
 import argparse
@@ -220,11 +232,11 @@ def part_threshold(n, a, seeds, t_list, n_trials=40):
 
 # ----------------------------------------------------------- depolarizing
 
-def depolarize(O, n, p):
-    """(1 - p) O + p (I/2 (x) Tr_i O) on every qubit i, in place, for a
-    batch O of shape (B, 2^n, 2^n)."""
+def depolarize(O, n, p, qubits=None):
+    """(1 - p) O + p (I/2 (x) Tr_i O) on every qubit i (or on those in
+    `qubits`), in place, for a batch O of shape (B, 2^n, 2^n)."""
     T = O.reshape((O.shape[0],) + (2,) * (2 * n))
-    for i in range(n):
+    for i in (range(n) if qubits is None else qubits):
         V = np.moveaxis(T, (1 + n - 1 - i, 1 + n + n - 1 - i), (-2, -1))
         mix = 0.5 * p * (V[..., 0, 0] + V[..., 1, 1])
         V *= 1 - p
@@ -233,24 +245,58 @@ def depolarize(O, n, p):
     return O
 
 
-def evolve_operators(blocks, n, p):
-    """Evolve |0><0|, |g_i><g_i|, |g_i><0| (g_i = bit i flipped) through the
-    blocks with depolarizing noise after each block."""
+def apply_gate(O, n, G, qs):
+    """G O G^dagger for a gate G on the qubits qs (first qubit = least
+    significant index of G), for a batch O of shape (B, 2^n, 2^n)."""
+    k = len(qs)
+    T = O.reshape((O.shape[0],) + (2,) * (2 * n))
+    Gt = np.asarray(G).reshape((2,) * (2 * k))
+    for off, M in ((1, Gt), (1 + n, Gt.conj())):
+        ax = [off + n - 1 - q for q in reversed(qs)]
+        T = np.moveaxis(np.tensordot(M, T, axes=(list(range(k, 2 * k)), ax)),
+                        list(range(k)), ax)
+    return np.ascontiguousarray(T).reshape(O.shape)
+
+
+def evolve_operators(blocks, n, p, gens=None, gate_q=0.0):
+    """Evolve |0><0|, |g_i><g_i|, |g_i><0| (g_i = bit i flipped, i in gens)
+    through the blocks with depolarizing noise of probability p on every
+    qubit after each block.  With gate_q > 0 the blocks are applied gate by
+    gate, with depolarizing noise of probability gate_q on the two qubits of
+    every two-qubit gate."""
     from qiskit.quantum_info import Operator
-    d = 2 ** n
-    O = np.zeros((2 * n + 1, d, d), complex)
+    gens = list(range(n)) if gens is None else list(gens)
+    d, m = 2 ** n, len(gens)
+    O = np.zeros((2 * m + 1, d, d), complex)
     O[0, 0, 0] = 1.0
-    for i in range(n):
-        O[1 + i, 1 << i, 1 << i] = 1.0
-        O[1 + n + i, 1 << i, 0] = 1.0
+    for k, i in enumerate(gens):
+        O[1 + k, 1 << i, 1 << i] = 1.0
+        O[1 + m + k, 1 << i, 0] = 1.0
     idx = np.arange(d)
-    for circ, tqs in blocks:
-        U = Operator(circ).data
-        for q in tqs:
-            U = np.exp(1j * np.pi / 4 * ((idx >> q) & 1))[:, None] * U
-        O = np.matmul(np.matmul(U, O), U.conj().T)
+    pend = [np.eye(2, dtype=complex) for _ in range(n)]   # single-qubit gates
+    for circ, tqs in blocks:                              # not yet applied
+        if gate_q > 0:
+            for inst in circ.data:
+                qs = [circ.find_bit(b).index for b in inst.qubits]
+                G = Operator(inst.operation).data
+                if len(qs) == 1:
+                    pend[qs[0]] = G @ pend[qs[0]]
+                    continue
+                O = apply_gate(O, n, G @ np.kron(pend[qs[1]], pend[qs[0]]), qs)
+                pend[qs[0]], pend[qs[1]] = np.eye(2, dtype=complex), np.eye(2, dtype=complex)
+                O = depolarize(O, n, gate_q, qs)
+            for q in tqs:
+                pend[q] = np.diag([1.0, np.exp(1j * np.pi / 4)]) @ pend[q]
+        else:
+            U = Operator(circ).data
+            for q in tqs:
+                U = np.exp(1j * np.pi / 4 * ((idx >> q) & 1))[:, None] * U
+            O = np.matmul(np.matmul(U, O), U.conj().T)
         if p > 0:
             O = depolarize(np.ascontiguousarray(O), n, p)
+    for q in range(n):
+        if gate_q > 0:
+            O = apply_gate(O, n, pend[q], [q])
     return O
 
 
@@ -261,15 +307,17 @@ def op_features(O, n, a):
     return pauli_coeffs(rho, a).reshape(-1) * 2 ** a, rho
 
 
-def noisy_parts(blocks, n, a, p):
+def noisy_parts(blocks, n, a, p, gens=None, gate_q=0.0):
     """x0, x1, s of Eq. (*) for the noisy circuit, plus rho_A and d rho_A for
-    the generator X_0 (dictionary order: X_0, Y_0, X_1, Y_1, ...)."""
-    O = evolve_operators(blocks, n, p)
+    the first generator (dictionary order: X_i, Y_i for i in gens; all
+    qubits by default, so that the first generator is X_0)."""
+    O = evolve_operators(blocks, n, p, gens, gate_q)
+    m = (O.shape[0] - 1) // 2
     x0, rho0 = op_features(O[0], n, a)
     x1, s, drho = [], [], None
-    for i in range(n):
+    for i in range(m):
         xg, _ = op_features(O[1 + i], n, a)
-        K = O[1 + n + i]
+        K = O[1 + m + i]
         cx, dr = op_features(-1j * K + 1j * K.conj().T, n, a)   # X_i
         cy, _ = op_features(K + K.conj().T, n, a)               # Y_i
         if i == 0:
@@ -336,6 +384,85 @@ def part_depol(n, a, seeds, t_list, p, n_trials=60):
     return recs
 
 
+def part_dthresh(n, a, seeds, t_list, p, n_trials=40, depth=0, gate_q=0.0):
+    """Identification threshold and estimation error under the noise of
+    part_depol, on a fine shot grid (own trials: generator tag 77).  With
+    depth > 0 the blocks are local (circuit_states), with gate_q > 0 the
+    noise sits at the two-qubit gates (evolve_operators)."""
+    S_grid = [int(round(10 ** e)) for e in np.arange(2.5, 5.51, 0.25)]
+    out = []
+    for t in t_list:
+        pid, err, con, ext = [], [], [], []
+        for seed in range(seeds):
+            blocks, u0, u_mu = circuit_states(n, t, a, seed, depth)
+            x0, x1, s = c0, c1, sc = parts_from_states(u0, u_mu, n, a)
+            rho, drho = clean_rho(u0, u_mu[0], n, a)
+            if p > 0 or gate_q > 0:
+                x0, x1, s, rho, drho = noisy_parts(blocks, n, a, p, None, gate_q)
+            nrm = np.linalg.norm(sc, axis=1)
+            vis = nrm > 1e-9
+            con.append(float(np.mean(np.linalg.norm(s, axis=1)[vis] / nrm[vis])))
+            fqa = qfi_from_states(rho, drho)
+            ext.append([np.linalg.matrix_rank(sc, tol=1e-6), fqa,
+                        (s[0][1:] ** 2).max() / fqa if fqa > 1e-12 else 0.0,
+                        sum(c.num_nonlocal_gates() for c, _ in blocks)])
+            rng = np.random.default_rng([seed, t, a, 77] + ([depth] if depth else []))
+            res = run_trials(feat_from_parts(x0, x1, s), len(s),
+                             pauli_weights(a), S_grid, [0.0], rng, DELTA,
+                             THETA_SIG, n_trials)
+            pid.append([res[(S, 0.0)][0] for S in S_grid])
+            err.append([res[(S, 0.0)][1] for S in S_grid])
+        pid, err = np.mean(pid, 0), np.median(err, 0)
+        rec = dict(n=n, a=a, t=t, p=p, trials=n_trials * seeds, S_grid=S_grid,
+                   p_identify=pid.tolist(), rel_err_theta=err.tolist(),
+                   contrast=float(np.mean(con)),
+                   S50=crossing(S_grid, pid, 0.5), S90=crossing(S_grid, pid, 0.9))
+        if depth or gate_q > 0:
+            ext = np.array(ext, float)
+            rec.update(depth=depth, gate_q=gate_q, gram_rank=ext[:, 0].tolist(),
+                       fqa=float(ext[:, 1].mean()), eta_needle=float(ext[:, 2].mean()),
+                       twoq_gates=float(ext[:, 3].mean()))
+        out.append(rec)
+        print(f"p={p} q={gate_q} d={depth} t={t:2d}: contrast {rec['contrast']:.3f} "
+              f"S50 {rec['S50']:.0f} S90 {rec['S90']:.0f}"
+              + (f" rank {ext[:, 0].mean():.1f} 2q gates {ext[:, 3].mean():.0f}"
+                 if depth or gate_q > 0 else ""), flush=True)
+    return out
+
+
+def part_contrast(n, a, seeds, t_list, p, gens=None, gate_q=0.0):
+    """Contrast, F_Q^A and eta_needle under noise against the noiseless
+    values of the same circuits, without shot noise."""
+    out = []
+    for t in t_list:
+        rows = []
+        for seed in range(seeds):
+            blocks, u0, u_mu = circuit_states(n, t, a, seed)
+            sel = list(range(n)) if gens is None else list(gens)
+            rows_sel = [2 * i + k for i in sel for k in (0, 1)]
+            sc = parts_from_states(u0, u_mu, n, a)[2][rows_sel]
+            _, _, s, rho, drho = noisy_parts(blocks, n, a, p, gens, gate_q)
+            rho0, drho0 = clean_rho(u0, u_mu[2 * sel[0]], n, a)
+            fqa, fqa0 = qfi_from_states(rho, drho), qfi_from_states(rho0, drho0)
+            nrm = np.linalg.norm(sc, axis=1)
+            vis = nrm > 1e-9
+            rows.append(dict(
+                contrast=float(np.mean(np.linalg.norm(s, axis=1)[vis] / nrm[vis])),
+                fqa=float(fqa), fqa_clean=float(fqa0),
+                eta_needle=float((s[0][1:] ** 2).max() / fqa),
+                eta_needle_clean=float((sc[0][1:] ** 2).max() / fqa0),
+                twoq_per_block=sum(c.num_nonlocal_gates() for c, _ in blocks) / len(blocks),
+                blocks=len(blocks)))
+        rec = dict(n=n, a=a, t=t, p=p, gate_q=gate_q, gens=gens, seeds=seeds,
+                   **{k: float(np.mean([r[k] for r in rows])) for k in rows[0]})
+        out.append(rec)
+        print(f"n={n} t={t:2d} p={p} gate_q={gate_q}: contrast {rec['contrast']:.4f} "
+              f"F_Q^A ratio {rec['fqa'] / rec['fqa_clean']:.3f} "
+              f"eta {rec['eta_needle']:.3f} ({rec['eta_needle_clean']:.3f}) "
+              f"2q gates/block {rec['twoq_per_block']:.1f}", flush=True)
+    return out
+
+
 # ---------------------------------------------------------------- selftest
 
 def selftest():
@@ -385,18 +512,53 @@ def selftest():
     one = measure_asym(np.array([1.0, 0.0, 0.0, 2 * pz - 1]), np.array([0, 1, 1, 1]),
                        big, (q0, q1), np.random.default_rng(2))
     assert abs(one[3] - z_read) < 1e-6 and abs(one[1] - (q1 - q0)) < 1e-6
-    print("selftest PASSED (4 checks)")
+    # 5. gate-by-gate evolution without noise equals the block evolution,
+    #    a subset of generators equals the corresponding rows, and noise on a
+    #    subset of qubits equals the Kraus form on those qubits
+    g0, g1, gs, grho, gdrho = noisy_parts(blocks, n, a, 0.0, gens=[2, 5],
+                                           gate_q=1e-300)
+    assert max(np.abs(g0 - x0).max(), np.abs(g1 - x1[[4, 5, 10, 11]]).max(),
+               np.abs(gs - s[[4, 5, 10, 11]]).max()) < 1e-10
+    r2, dr2 = clean_rho(u0, u_mu[4], n, a)
+    assert max(np.abs(grho - r2).max(), np.abs(gdrho - dr2).max()) < 1e-10
+    B = depolarize(A.copy(), 3, 0.3, [0, 2])
+    ref = A[0]
+    for i in (0, 2):
+        acc = (1 - 0.75 * p) * ref
+        for P in (X, Y, Z):
+            full = np.kron(np.kron(np.eye(2 ** (2 - i)), P), np.eye(2 ** i))
+            acc = acc + 0.25 * p * full @ ref @ full
+        ref = acc
+    assert np.abs(B[0] - ref).max() < 1e-12
+    # 6. local blocks: only nearest-neighbour gates, and the gate-by-gate
+    #    operator evolution at zero noise equals the state-vector path
+    lb, v0, v_mu = circuit_states(n, t, a, seed, depth=2)
+    assert len(lb) == t + 1 and sum(len(q) for _, q in lb) == t
+    for circ, _ in lb:
+        for inst in circ.data:
+            qs = [circ.find_bit(b).index for b in inst.qubits]
+            assert len(qs) == 1 or abs(qs[0] - qs[1]) == 1
+    z0, z1, zs = parts_from_states(v0, v_mu, n, a)
+    w0, w1, ws = noisy_parts(lb, n, a, 0.0, gate_q=1e-300)[:3]
+    assert max(np.abs(w0 - z0).max(), np.abs(w1 - z1).max(),
+               np.abs(ws - zs).max()) < 1e-10
+    print("selftest PASSED (6 checks)")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--part", choices=["bias", "asym", "threshold", "depol"])
+    ap.add_argument("--part", choices=["bias", "asym", "threshold", "depol",
+                                      "dthresh", "contrast"])
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--a", type=int, default=5)
     ap.add_argument("--seeds", type=int, default=8)
     ap.add_argument("--t", type=int, nargs="*", default=[0, 2, 6, 12, 16, 32])
     ap.add_argument("--p", type=float, default=0.003)
+    ap.add_argument("--gens", type=int, nargs="*", default=None)
+    ap.add_argument("--gate-q", type=float, default=0.0)
+    ap.add_argument("--depth", type=int, default=0,
+                    help="dthresh: local blocks of this many brickwork layers")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
@@ -408,9 +570,23 @@ def main():
         out = part_asym(n, a, args.seeds, args.t)
     elif args.part == "threshold":
         out = part_threshold(n, a, args.seeds, args.t)
-    else:
+    elif args.part == "depol":
         out = part_depol(n, a, args.seeds, args.t, args.p)
-    tag = f"protocol_{args.part}_n{n}_a{a}" + (f"_p{args.p}" if args.part == "depol" else "")
+    elif args.part == "dthresh":
+        p = 0.0 if (args.gate_q > 0 or args.depth) else args.p
+        out = part_dthresh(n, a, args.seeds, args.t, p, depth=args.depth,
+                           gate_q=args.gate_q)
+    else:
+        p = 0.0 if args.gate_q > 0 else args.p
+        out = part_contrast(n, a, args.seeds, args.t, p, args.gens, args.gate_q)
+    tag = f"protocol_{args.part}_n{n}_a{a}"
+    if args.part == "dthresh" and (args.depth or args.gate_q > 0):
+        tag += (f"_d{args.depth}" if args.depth else "") + (
+            f"_q{args.gate_q}" if args.gate_q > 0 else "_p0.0")
+    elif args.part in ("depol", "dthresh"):
+        tag += f"_p{args.p}"
+    elif args.part == "contrast":
+        tag += f"_q{args.gate_q}" if args.gate_q > 0 else f"_p{args.p}"
     json.dump(out, open(f"{tag}.json", "w"), indent=1)
     print(f"-> {tag}.json ({time.time() - t0:.0f}s)")
 

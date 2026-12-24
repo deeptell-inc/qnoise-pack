@@ -55,7 +55,7 @@ What the fast tier checks:
 | fits | 12 needle exponents $\alpha$ ($n=8$–$18$), 4 family exponents, 4 purity rates, 3 doping ensembles (T / 4-parallel-T / CCZ), interleaved per-cell $\eta(0)$ deviations and floor ratios, Gram conditioning $\lambda_{\min}/2g$ and $\kappa$ ($n=8$–$14$) | quoted values |
 | operator level | branch-tree purity rates at $n = 100$ and $n = 1000$, zero collisions | $\ln(4/3)$ |
 | protocol | identifiability rank filling, sweet-spot cell values, noise-recovery table ($P_{\rm id}$, $\hat\theta$ error), implemented-classifier ceiling $\mathbb{E}[\mathrm{rank}\,\Gamma]/m + (1-\mathbb{E}[\mathrm{rank}\,\Gamma]/m)/m$ | quoted values |
-| protocol robustness | finite-difference bias, identification thresholds on a fine shot grid against two Gaussian pairwise estimates, asymmetric readout, depolarizing gate noise by exact density-matrix evolution (`protocol_robustness.py`) | quoted values |
+| protocol robustness | finite-difference bias, identification thresholds on a fine shot grid against two Gaussian pairwise estimates, asymmetric readout, depolarizing gate noise by exact density-matrix evolution, shot thresholds under that noise on a fine grid, the contrast law at n = 8 and 12, noise placed after every two-qubit gate (contrast and the full protocol), and the protocol with blocks of local gates (`--depth`: brickwork layers of two-qubit Cliffords in place of the global Clifford blocks) at n = 8, 10, 12 (`protocol_robustness.py`) | quoted values |
 | scrambler families | brickwork (Haar / Clifford), U(1)-symmetric, and free-fermion + CZ circuits at $n=8$–$14$: light-cone arrival depth, selection rules, Gram rank $=2a$ at the free-fermion point (Proposition 7), decay rates against $-\ln(1-2/n)$ with bootstrap intervals, for brickwork blocks and for Haar-random Gaussian blocks (`matchgate_rates.py`); proof-step checks in `free_fermion_theory.py` | quoted values |
 | figures | regenerates the three manuscript figures from data | file existence |
 
@@ -70,6 +70,7 @@ qnoise_metametrology/   flat modules (run as scripts from this directory)
   family_maximization.py       commuting-family classical Fisher + purity
   noise_recovery.py            end-to-end protocol under shot/readout noise
   protocol_robustness.py       bias, shot thresholds, asymmetric readout, gate noise
+                               (block and gate level, thresholds under noise)
   scrambler_zoo.py             brickwork / U(1) / free-fermion families
   matchgate_rates.py           free-fermion decay rates with bootstrap intervals
   alpha_robustness.py          bootstrap and fit-window analysis of the alpha fits

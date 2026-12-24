@@ -55,6 +55,27 @@ def synth_blocks(n, t, layers, rng):
     return blocks
 
 
+def local_blocks(n, t, layers, depth, rng):
+    """As synth_blocks, with every global Clifford block replaced by `depth`
+    layers of a one-dimensional brickwork (open boundary) of random two-qubit
+    Cliffords.  The layer parity alternates through the whole circuit; each
+    of the first `layers` blocks is followed by its T gates."""
+    from qiskit import QuantumCircuit
+    tk = [t // layers + (1 if i < t % layers else 0) for i in range(layers)]
+    blocks, layer = [], 0
+    for k in range(layers + 1):
+        circ = QuantumCircuit(n)
+        for _ in range(depth):
+            for q in range(layer % 2, n - 1, 2):
+                g = random_clifford(2, seed=int(rng.integers(2 ** 31)))
+                circ.compose(g.to_circuit(), [q, q + 1], inplace=True)
+            layer += 1
+        tqs = ([int(rng.integers(n)) for _ in range(tk[k])]
+               if k < layers else [])
+        blocks.append((circ, tqs))
+    return blocks
+
+
 def apply_block(vec, block, n, sv_cls):
     """Apply one (clifford circuit, T positions) block to a statevector."""
     circ, tqs = block

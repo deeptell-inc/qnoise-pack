@@ -27,7 +27,7 @@ import time
 import numpy as np
 
 from prototype_phase_diagram import pauli_coeffs, reduced_density
-from prototype_lean import synth_blocks, apply_block
+from prototype_lean import synth_blocks, local_blocks, apply_block
 
 
 def pauli_weights(a):
@@ -51,12 +51,18 @@ def measure(x_true, weights, S, q, rng):
     return x + rng.normal(0.0, 1.0, x.shape) * sig
 
 
-def circuit_states(n, t, a, seed):
+def circuit_states(n, t, a, seed, depth=0):
     """Blocks of the one-shot circuit and the states u0 = U|0>, u_mu = U G_mu|0>
-    for the dictionary {X_i, Y_i} (G_mu|0..0> = (1 or 1j) * |bit i flipped>)."""
+    for the dictionary {X_i, Y_i} (G_mu|0..0> = (1 or 1j) * |bit i flipped>).
+    depth > 0 replaces the global Clifford blocks by `depth` brickwork layers
+    of two-qubit Cliffords (local_blocks)."""
     from qiskit.quantum_info import Statevector as SV
-    rng = np.random.default_rng([seed, t, a, 0])
-    blocks = synth_blocks(n, t, max(t, 1), rng)
+    if depth:
+        rng = np.random.default_rng([seed, t, a, 0, depth])
+        blocks = local_blocks(n, t, max(t, 1), depth, rng)
+    else:
+        rng = np.random.default_rng([seed, t, a, 0])
+        blocks = synth_blocks(n, t, max(t, 1), rng)
 
     def evolve_all(vec):
         for b in blocks:

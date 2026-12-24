@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qnoise-pack"
-version = "1.4.0"
+version = "1.5.0"
 description = "Code, data, and reproduction driver for 'Identifiability and Pauli-setting concentration of metrological signals across scrambler families'"
 authors = [
   { name = "Hikaru Wakaura", email = "h.wakaura@qiri.co.jp" },

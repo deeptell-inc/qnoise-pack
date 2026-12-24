@@ -283,6 +283,224 @@ def main():
     check("depol: P_id change at t<=2", max(abs(dp[(p_, t, S_, 0.0)]["p_identify"] - dp[("0.0", t, S_, 0.0)]["p_identify"])
           for p_ in ("0.001", "0.003", "0.01") for t in (0, 2) for S_ in (10000, 100000)), 0.004, 0.001)
 
+    # ---- 8c. shot thresholds under gate noise, other sizes, and noise
+    #      placed at the gates (App. E, Sec. 8) --------------------------
+    dt = {p_: {r["t"]: r for r in json.load(open(DATA / f"protocol_dthresh_n10_a5_p{p_}.json"))}
+          for p_ in ("0.0", "0.001", "0.003", "0.01")}
+
+    def s_err(r, level=0.2):          # shots at which the median error falls to level
+        Ss, E = r["S_grid"], np.asarray(r["rel_err_theta"])
+        i = int(np.argmax(E <= level))
+        if E[i] > level:
+            return float("nan")
+        return float(10 ** np.interp(level, [E[i], E[i - 1]], np.log10([Ss[i], Ss[i - 1]])))
+
+    ratios = []
+    for (p_, t), (s50, s90, se) in {
+            ("0.0", 6): (2018, 5994, 8642), ("0.0", 12): (1897, 3907, 18919),
+            ("0.0", 16): (1895, 3847, 28961), ("0.001", 6): (2164, 7321, 10023),
+            ("0.001", 12): (2232, 4715, 21591), ("0.001", 16): (2339, 4803, 34893),
+            ("0.003", 6): (2660, 8912, 12848), ("0.003", 12): (3311, 6749, 26994),
+            ("0.003", 16): (3900, 8043, 68114), ("0.01", 6): (4970, 18361, 24652),
+            ("0.01", 12): (11760, 25862, 138445), ("0.01", 16): (22731, 45736, None)}.items():
+        r, r0 = dt[p_][t], dt["0.0"][t]
+        check(f"noisy threshold p={p_} t={t}: S (P_id=0.5)", r["S50"], s50, s50 * 0.01)
+        check(f"noisy threshold p={p_} t={t}: S (P_id=0.9)", r["S90"], s90, s90 * 0.01)
+        if se is None:
+            check(f"noisy threshold p={p_} t={t}: error 0.2 not reached on the grid",
+                  float(np.isnan(s_err(r))), 1, 0)
+            check("  c^-2 x noiseless value (1e5 shots)", s_err(r0) / r["contrast"] ** 2 / 1e5, 3.47, 0.03)
+        else:
+            check(f"noisy threshold p={p_} t={t}: S (error 0.2)", s_err(r), se, se * 0.01)
+        if p_ != "0.0":
+            c2 = r["contrast"] ** -2
+            ratios += [r["S50"] / (c2 * r0["S50"]), r["S90"] / (c2 * r0["S90"])]
+            ratios += [] if se is None else [s_err(r) / (c2 * s_err(r0))]
+    check("noisy thresholds compared with c^-2 x noiseless", float(len(ratios)), 26, 0)
+    check("  smallest ratio", min(ratios), 0.812, 0.005)
+    check("  largest ratio", max(ratios), 1.152, 0.005)
+    check("noiseless thresholds of this trial set vs the threshold table, largest difference",
+          max(abs(dt["0.0"][t][k] / th[t][k + "_sim"] - 1) for t in (6, 12, 16) for k in ("S50", "S90")),
+          0.127, 0.005)
+    per_S = 1023 * (2 * 20 + 2) + 1                # charged shots per unit S at K = 1023
+    check("charged shots per unit S x 4096 equals the Table budget", per_S * 4096, 175992832, 0)
+    for p_, t, hours in [("0.01", 6, 2.19), ("0.01", 12, 3.09), ("0.01", 16, 5.46),
+                         ("0.0", 6, 0.72), ("0.0", 12, 0.47), ("0.0", 16, 0.46)]:
+        check(f"hours at 100 kHz, identification 0.9, p={p_} t={t}",
+              dt[p_][t]["S90"] * per_S / 1e5 / 3600, hours, 0.01)
+    check("budget, identification 0.9, p=0.01 t=6 (1e9 shots)", dt["0.01"][6]["S90"] * per_S / 1e9, 0.789, 0.005)
+    check("budget, identification 0.9, p=0.01 t=16 (1e9 shots)", dt["0.01"][16]["S90"] * per_S / 1e9, 1.965, 0.01)
+    check("hours at 100 kHz, error 0.2, p=0.01 t=6", s_err(dt["0.01"][6]) * per_S / 1e5 / 3600, 2.94, 0.02)
+    check("hours at 100 kHz, error 0.2, noiseless t=6", s_err(dt["0.0"][6]) * per_S / 1e5 / 3600, 1.03, 0.02)
+
+    def contrast_rows(n_, a_, key, tags):
+        out = []
+        for tg in tags:
+            for r in json.load(open(DATA / f"protocol_contrast_n{n_}_a{a_}_{key}{tg}.json")):
+                p_eq = r["p"] if key == "p" else 2 * r["gate_q"] * r["twoq_per_block"] / n_
+                law = np.exp(-0.75 * p_eq * (n_ * r["blocks"] - (n_ - a_)))
+                out.append(dict(t=r["t"], tag=tg, c=r["contrast"], dev=r["contrast"] / law - 1,
+                                fr=r["fqa"] / r["fqa_clean"] / r["contrast"] ** 2,
+                                er=r["eta_needle"] / r["eta_needle_clean"], G=r["twoq_per_block"]))
+        return out
+
+    c8 = contrast_rows(8, 4, "p", ("0.001", "0.003", "0.01"))
+    c12 = contrast_rows(12, 6, "p", ("0.003", "0.01"))
+    cg = contrast_rows(10, 5, "q", ("0.0003", "0.001"))
+    check("contrast law at n=8: entries", float(len(c8)), 15, 0)
+    check("contrast law at n=8: largest |deviation|", max(abs(r["dev"]) for r in c8), 0.0062, 0.0005)
+    check("contrast law at n=12: largest |deviation|", max(abs(r["dev"]) for r in c12), 0.0034, 0.0005)
+    for r, c in zip(c12, (0.840, 0.641, 0.559, 0.226)):
+        check(f"contrast n=12 p={r['tag']} t={r['t']}", r["c"], c, 0.001)
+    for r, c, d in zip(cg, (0.854, 0.677, 0.592, 0.273), (-0.008, -0.008, -0.027, -0.026)):
+        check(f"noise at the gates q={r['tag']} t={r['t']}: contrast", r["c"], c, 0.001)
+        check(f"noise at the gates q={r['tag']} t={r['t']}: deviation from block law", r["dev"], d, 0.001)
+    allr = c8 + c12 + cg
+    check("F_Q^A ratio / c^2 over all sizes and placements, smallest", min([r["fr"] for r in allr] + fr), 0.825, 0.002)
+    check("F_Q^A ratio / c^2 over all sizes and placements, largest", max([r["fr"] for r in allr] + fr), 1.045, 0.002)
+    check("eta ratio over all sizes and placements, smallest", min([r["er"] for r in allr] + er), 0.943, 0.002)
+    check("eta ratio over all sizes and placements, largest", max([r["er"] for r in allr] + er), 1.272, 0.002)
+    check("two-qubit gates per block, n=8", float(np.mean([r["G"] for r in c8])), 33.0, 0.1)
+    check("two-qubit gates per block, n=12", float(np.mean([r["G"] for r in c12])), 74.7, 0.1)
+    infid = lambda q: 0.8 * (1 - (1 - 0.75 * q) ** 2)        # (d F_e + 1)/(d + 1), d = 4
+    check("faults per qubit per block / per gate (2G/n)", 2 * 51.5 / 10, 10.3, 0.001)
+    check("gate infidelity for p=0.003 (1e-4)", infid(0.003 / 10.3) * 1e4, 3.49, 0.01)
+    check("gate infidelity for p=0.01 (1e-4)", infid(0.01 / 10.3) * 1e4, 11.65, 0.02)
+    check("gate infidelity / q at small q", infid(1e-6) / 1e-6, 1.2, 0.001)
+
+    # ---- 8c'. blocks of local gates, and global blocks with the noise at
+    #      the gates through the full protocol (Sec. 8, App. E) -----------
+    def dth(tag):
+        return {r["t"]: r for r in json.load(open(DATA / f"protocol_dthresh_{tag}.json"))}
+
+    QS = ("q0.00029", "q0.00097")
+    check("gate infidelity for q=0.00029 (1e-4)", infid(0.00029) * 1e4, 3.48, 0.01)
+    check("gate infidelity for q=0.00097 (1e-4)", infid(0.00097) * 1e4, 11.64, 0.02)
+    gq = {q_: dth(f"n10_a5_{q_}") for q_ in QS}
+    up = []
+    for q_, p_, vals in (
+            ("q0.00029", "0.003", ((2703, 8912, 13113), (3379, 6749, 27510), (3956, 8128, 73492))),
+            ("q0.00097", "0.01", ((5297, 19574, 26140), (12462, 26708, 139010), (23455, 47706, None)))):
+        for t, (s50, s90, se) in zip((6, 12, 16), vals):
+            r, b = gq[q_][t], dt[p_][t]
+            check(f"global blocks, noise at the gates {q_} t={t}: S (P_id=0.5)", r["S50"], s50, s50 * 0.01)
+            check(f"global blocks, noise at the gates {q_} t={t}: S (P_id=0.9)", r["S90"], s90, s90 * 0.01)
+            up += [r["S50"] / b["S50"], r["S90"] / b["S90"]]
+            if se is None:
+                check(f"global blocks, noise at the gates {q_} t={t}: error 0.2 not reached",
+                      float(np.isnan(s_err(r))), 1, 0)
+            else:
+                check(f"global blocks, noise at the gates {q_} t={t}: S (error 0.2)", s_err(r), se, se * 0.01)
+                up.append(s_err(r) / s_err(b))
+    check("gate placement vs block noise, thresholds compared", float(len(up)), 17, 0)
+    check("  smallest ratio", min(up), 1.000, 0.002)
+    check("  largest ratio", max(up), 1.079, 0.002)
+    for t, g in ((6, 359.1), (12, 671.1), (16, 875.2)):
+        check(f"two-qubit gates, global blocks t={t}", gq["q0.00097"][t]["twoq_gates"], g, 0.1)
+    for t, h in ((6, 2.34), (12, 3.19), (16, 5.69)):
+        check(f"hours at 100 kHz, identification 0.9, global blocks q=0.00097 t={t}",
+              gq["q0.00097"][t]["S90"] * per_S / 1e5 / 3600, h, 0.01)
+    check("hours at 100 kHz, error 0.2, global blocks q=0.00097 t=6",
+          s_err(gq["q0.00097"][6]) * per_S / 1e5 / 3600, 3.12, 0.01)
+
+    LOC = {
+        (1, 6, "p0.0"): (None, 7943, 1.000), (1, 12, "p0.0"): (20962, 9599, 1.000),
+        (1, 16, "p0.0"): (4684, 18760, 1.000), (1, 6, "q0.00029"): (None, 8140, 0.988),
+        (1, 12, "q0.00029"): (22068, 9889, 0.972), (1, 16, "q0.00029"): (4889, 20200, 0.961),
+        (1, 6, "q0.00097"): (None, 8381, 0.962), (1, 12, "q0.00097"): (23714, 11866, 0.909),
+        (1, 16, "q0.00097"): (5547, 22687, 0.875), (2, 6, "p0.0"): (None, 7669, 1.000),
+        (2, 12, "p0.0"): (4624, 13755, 1.000), (2, 16, "p0.0"): (3981, 24836, 1.000),
+        (2, 6, "q0.00029"): (None, 7878, 0.971), (2, 12, "q0.00029"): (4979, 14589, 0.935),
+        (2, 16, "q0.00029"): (4735, 27782, 0.913), (2, 6, "q0.00097"): (None, 8430, 0.907),
+        (2, 12, "q0.00097"): (7499, 25706, 0.800), (2, 16, "q0.00097"): (7377, 44583, 0.738),
+        (4, 6, "p0.0"): (9781, 9716, 1.000), (4, 12, "p0.0"): (3970, 16432, 1.000),
+        (4, 16, "p0.0"): (3972, 40053, 1.000), (4, 6, "q0.00029"): (10453, 11230, 0.930),
+        (4, 12, "q0.00029"): (5538, 25931, 0.868), (4, 16, "q0.00029"): (5253, 51764, 0.827),
+        (4, 6, "q0.00097"): (15034, 15720, 0.786), (4, 12, "q0.00097"): (9348, 47373, 0.622),
+        (4, 16, "q0.00097"): (14231, 115386, 0.530)}
+    loc = {(d_, tg): dth(f"n10_a5_d{d_}_{tg}") for d_ in (1, 2, 4) for tg in ("p0.0",) + QS}
+    cdev, lrat, lfr, ler = [], [], [], []
+    for (d_, t, tg), (s90, se, c) in LOC.items():
+        r, r0 = loc[d_, tg][t], loc[d_, "p0.0"][t]
+        name = f"local blocks d={d_} t={t} {tg}"
+        if s90 is None:
+            check(f"{name}: P_id=0.9 not reached", float(np.isnan(r["S90"])), 1, 0)
+        else:
+            check(f"{name}: S (P_id=0.9)", r["S90"], s90, s90 * 0.01)
+        check(f"{name}: S (error 0.2)", s_err(r), se, se * 0.01)
+        if tg != "p0.0":
+            check(f"{name}: contrast", r["contrast"], c, 0.001)
+            cdev.append(r["contrast"] / np.exp(-1.5 * r["twoq_gates"] * float(tg[1:])) - 1)
+            c2 = r["contrast"] ** -2
+            lrat += [x / (c2 * y) for x, y in ((r["S50"], r0["S50"]), (r["S90"], r0["S90"]),
+                                               (s_err(r), s_err(r0))) if np.isfinite(x)]
+            lfr.append(r["fqa"] / r0["fqa"] / r["contrast"] ** 2)
+            ler.append(r["eta_needle"] / r0["eta_needle"])
+    check("local blocks: contrast / exp(-3Gq/2) - 1, smallest", min(cdev), 0.008, 0.001)
+    check("local blocks: contrast / exp(-3Gq/2) - 1, largest", max(cdev), 0.043, 0.001)
+    check("local blocks: noisy thresholds compared with c^-2 x noiseless", float(len(lrat)), 50, 0)
+    check("  smallest ratio", min(lrat), 0.809, 0.005)
+    check("  largest ratio", max(lrat), 1.197, 0.005)
+    check("local blocks: F_Q^A ratio / c^2, smallest", min(lfr), 0.826, 0.002)
+    check("local blocks: F_Q^A ratio / c^2, largest", max(lfr), 1.054, 0.002)
+    check("local blocks: eta ratio, smallest", min(ler), 0.975, 0.002)
+    check("local blocks: eta ratio, largest", max(ler), 1.206, 0.002)
+    for d_, rows in ((1, ((45.9, 0, 0.812), (88.8, 3, 0.474), (114.1, 5, 0.181))),
+                     (2, ((95.9, 1, 0.434), (175.2, 7, 0.162), (229.8, 8, 0.110))),
+                     (4, ((188.6, 5, 0.339), (347.6, 8, 0.153), (459.4, 8, 0.113)))):
+        for t, (g, full, eta) in zip((6, 12, 16), rows):
+            r = loc[d_, "p0.0"][t]
+            check(f"local blocks d={d_} t={t}: two-qubit gates", r["twoq_gates"], g, 0.1)
+            check(f"  gates / [1.5 d (t+1)(n-1)/2]", r["twoq_gates"] / (1.5 * d_ * (t + 1) * 4.5), 1.0, 0.03)
+            check(f"  circuits of full rank (of 8)", float(sum(x == 20 for x in r["gram_rank"])), full, 0)
+            check(f"  eta_needle", r["eta_needle"], eta, 0.001)
+    for d_, t, h in ((1, 16, 0.66), (2, 12, 0.89), (2, 16, 0.88), (4, 12, 1.12)):
+        check(f"hours at 100 kHz, identification 0.9, local d={d_} t={t} q=0.00097",
+              loc[d_, "q0.00097"][t]["S90"] * per_S / 1e5 / 3600, h, 0.01)
+    check("hours at 100 kHz, error 0.2, local d=4 t=6 q=0.00097",
+          s_err(loc[4, "q0.00097"][6]) * per_S / 1e5 / 3600, 1.88, 0.01)
+    cb = [gq[q_][t]["contrast"] / dt[p_][t]["contrast"] - 1
+          for q_, p_ in (("q0.00029", "0.003"), ("q0.00097", "0.01")) for t in (6, 12, 16)]
+    check("global blocks: contrast, gates vs block noise, smallest change", max(cb), -0.006, 0.001)
+    check("global blocks: contrast, gates vs block noise, largest change", min(cb), -0.026, 0.001)
+    cells = ((1, 16), (2, 12), (2, 16), (4, 12), (4, 16))      # full rank in >= 5 circuits, t >= 12
+    check("local / global S (P_id=0.9) without noise at the same t, largest",
+          max(loc[d_, "p0.0"][t]["S90"] / dt["0.0"][t]["S90"] for d_, t in cells), 1.218, 0.005)
+    gred = [gq["q0.00097"][t]["twoq_gates"] / loc[d_, "p0.0"][t]["twoq_gates"] for d_, t in cells]
+    check("gate reduction, smallest", min(gred), 1.9, 0.05)
+    check("gate reduction, largest", max(gred), 7.7, 0.05)
+    s90r = [loc[d_, "q0.00029"][t]["S90"] for d_, t in cells]
+    check("local blocks q=0.00029: S (P_id=0.9), smallest (1e3)", min(s90r) / 1e3, 4.7, 0.05)
+    check("local blocks q=0.00029: S (P_id=0.9), largest (1e3)", max(s90r) / 1e3, 5.5, 0.05)
+    # other sizes, without noise
+    for n_, glob, rows in (
+            (8, (2803, 2276, 1839), {1: ((0, None), (2, 46887), (7, 2512)),
+                                     2: ((2, None), (8, 2356), (8, 2187)),
+                                     4: ((5, 4731), (8, 2005), (8, 2024))}),
+            (12, (9441, 8066, 6813), {1: ((0, None), (0, None), (1, None)),
+                                      2: ((0, None), (8, 8824), (8, 7644)),
+                                      4: ((3, None), (8, 8254), (8, 7238))})):
+        g = dth(f"n{n_}_a{n_ // 2}_p0.0")
+        for t, s90 in zip((6, 12, 16), glob):
+            check(f"global blocks n={n_} t={t}, no noise: S (P_id=0.9)", g[t]["S90"], s90, s90 * 0.01)
+        grow = [(g[t]["S90"] / dt["0.0"][t]["S90"]) ** (1 if n_ == 12 else -1) for t in (6, 12, 16)]
+        check(f"  growth of S (P_id=0.9) per two qubits, n={min(n_, 10)}->{max(n_, 10)}: smallest",
+              min(grow), 1.72 if n_ == 8 else 1.57, 0.01)
+        check("  largest", max(grow), 2.14 if n_ == 8 else 2.06, 0.01)
+        if n_ == 12:
+            check("  local (d=2, 4; t=12, 16) / global S (P_id=0.9) at n=12, largest",
+                  max(dth(f"n12_a6_d{d_}_p0.0")[t]["S90"] / g[t]["S90"] for d_ in (2, 4) for t in (12, 16)),
+                  1.122, 0.005)
+        for d_, cells in rows.items():
+            l_ = dth(f"n{n_}_a{n_ // 2}_d{d_}_p0.0")
+            for t, (full, s90) in zip((6, 12, 16), cells):
+                check(f"local blocks n={n_} d={d_} t={t}: circuits of full rank (of 8)",
+                      float(sum(x == 2 * n_ for x in l_[t]["gram_rank"])), full, 0)
+                if s90 is None:
+                    check("  P_id=0.9 not reached", float(np.isnan(l_[t]["S90"])), 1, 0)
+                else:
+                    check("  S (P_id=0.9)", l_[t]["S90"], s90, s90 * 0.01)
+
     # ---- 8c. f=0.8 noise contrast (coverage gap G5) --------------------
     recs = json.load(open(DATA / "noise_recovery_n10_a8.json"))
     v = [r for r in recs if r["t"] == 0 and r["S"] == 1000
@@ -438,10 +656,6 @@ def main():
           0.9523, 0.001)
     check("frontier B K=1023", float(rf[(1023, 4096)]["budget"]),
           175992832, 1)
-    B5 = 1e5 * 1023 * (2 * 20 + 2) + 1e5      # same budget formula at 1e5 shots
-    check("budget at 1e5 shots, K=1023 (1e9 shots)", B5 / 1e9, 4.30, 0.01)
-    check("budget ratio 1e5 / 4096 shots", B5 / rf[(1023, 4096)]["budget"], 24.4, 0.05)
-    check("wall-clock at 100 kHz (hours)", B5 / 1e5 / 3600, 11.9, 0.1)
 
     # ---- 10c. feasibility unit conversion (asserts inside the script) ---
     run([PY, PKG / "feasibility_units.py"], cwd=ROOT)
@@ -592,6 +806,28 @@ def main():
         run([PY, PKG / "protocol_robustness.py", "--part", "threshold", "--t", 2, 6, 12, 16, 32], cwd=DATA)
         for p_ in (0, 0.001, 0.003, 0.01):
             run([PY, PKG / "protocol_robustness.py", "--part", "depol", "--p", p_], cwd=DATA)
+            run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--p", p_,
+                 "--t", 6, 12, 16], cwd=DATA)
+        for p_ in (0.001, 0.003, 0.01):
+            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--n", 8, "--a", 4,
+                 "--t", 2, 6, 12, 16, 32, "--p", p_], cwd=DATA)
+        for p_ in (0.003, 0.01):
+            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--n", 12, "--a", 6,
+                 "--seeds", 4, "--t", 6, 16, "--gens", 0, 3, 8, 11, "--p", p_], cwd=DATA)
+        for q_ in (0.0003, 0.001):
+            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--seeds", 4,
+                 "--t", 6, 16, "--gens", 0, 3, 6, 9, "--gate-q", q_], cwd=DATA)
+        for n_ in (8, 12):                       # global blocks at other sizes
+            run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--n", n_, "--a", n_ // 2,
+                 "--p", 0, "--t", 6, 12, 16], cwd=DATA)
+        for n_ in (8, 10, 12):                   # blocks of local gates
+            for d_ in (1, 2, 4):
+                run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--n", n_, "--a", n_ // 2,
+                     "--depth", d_, "--t", 6, 12, 16], cwd=DATA)
+        for q_ in (0.00029, 0.00097):            # noise at the gates, full protocol
+            for d_ in (0, 1, 2, 4):
+                run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--depth", d_,
+                     "--t", 6, 12, 16, "--gate-q", q_], cwd=DATA)
         run([PY, "setting_distribution.py"])
         run([PY, "resource_frontier.py"])
 

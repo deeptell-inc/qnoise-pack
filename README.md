@@ -38,14 +38,35 @@ stated in the manuscript's calibrated claims.
 ```bash
 pip install -e .          # numpy, scipy, matplotlib, qiskit
 python reproduce.py       # fast tier (~5-10 min): every number in the paper
-python reproduce.py --full   # regenerate the sweeps themselves (hours)
+python reproduce.py --full   # regenerate 49 of the 81 data sets, then check them (about 15 h)
 ```
 
 `reproduce.py` re-derives every quoted value from the shipped data and live
 verification suites and exits nonzero on any mismatch. All RNG is seeded
 (`default_rng([seed, t, a, ...])`), so reruns are deterministic; across
 LAPACK builds the recomputed values agree with the shipped ones to
-floating-point rounding (about 1e-15), not bit for bit.
+floating-point rounding, not bit for bit.
+
+The full tier first regenerates 49 of the 81 data sets, writing them into
+`data/` over the shipped files, and then runs the fast tier on the result
+(about 15 h on a 16-core Apple M4 Max). It does not regenerate the other 32:
+the matrix-free sweeps at n = 10 to 18 (`lean*.json` other than
+`lean2_oneshot_n10.json`), the scrambler-family data (`zoo_*` other than
+`zoo_matchgate_haar_*`), `family_oneshot_*`, `fair_budget_n10_a5.json`,
+`noise_recovery_*`,
+`branchtree_n1000.json`, `results_oneshot_n8_sumx.json`,
+`ensemble_alpha_n8.json`, `gram_conditioning_n8_14.json`, `alpha_fits.json`
+and `maxw_model.json`.
+
+Measured on that machine, 43 of the 49 regenerated files are byte-identical
+to the shipped ones. The other six agree to rounding: relative differences
+up to 1e-13 in `lean2_oneshot_n10.json` and `setting_distribution_n10.json`,
+up to 3e-9 in the two n = 8 sweeps `results_*_n8_x0.json`, and up to 3e-10
+in `alpha_robustness.json`, which is recomputed from the regenerated n = 8
+sweep; `resource_frontier_n10_a5.json` differs in its timing field only.
+One field is excluded from these figures: `kappa` in the n = 8 sweeps, a
+condition number that is rounding noise in the cells where the feature
+matrix is singular. No check uses it.
 
 What the fast tier checks:
 
@@ -93,8 +114,8 @@ manuscript SM and caught by `verify_proofs.py check2`).
 
 Results shipped here were produced with Python 3.13, numpy 2.5.0,
 scipy 1.18.0, qiskit 2.5.0 (macOS). Any Python >= 3.10 with the pinned
-minima in `pyproject.toml` should reproduce them exactly (deterministic
-seeds; no GPU, no sampling beyond seeded RNG).
+minima in `pyproject.toml` should reproduce them to floating-point rounding
+(deterministic seeds; no GPU, no sampling beyond seeded RNG).
 
 ## License / citation
 

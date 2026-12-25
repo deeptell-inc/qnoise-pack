@@ -3,7 +3,8 @@
 
 Fast tier (default, ~5-10 min): verification suites + refits of every
 number quoted in the manuscript, checked against the quoted values.
-Full tier (--full): regenerates the sweep data themselves (hours).
+Full tier (--full): first regenerates 49 of the 81 data sets in data/ (about
+15 h on a 16-core Apple M4 Max), then runs the fast tier on them.
 
 Exit code 0 = all checks passed.
 """
@@ -61,6 +62,50 @@ def main():
     ap.add_argument("--skip-slow", action="store_true",
                     help="skip the live verification suites (data-only refits)")
     args = ap.parse_args()
+
+    # ---- 0. full tier: regenerate the data first, so that every check
+    #      below runs on the regenerated files ---------------------------
+    if args.full:
+        print("\n--- FULL tier: regenerating data into data/ (about 15 h), then checking them ---")
+        run([PY, PKG / "prototype_phase_diagram.py", "--n", "8", "--seeds", "8",
+             "--mode", "both"], cwd=DATA)
+        run([PY, PKG / "prototype_lean.py", "--n", "10", "--seeds", "16",
+             "--mode", "oneshot", "--ident", "--out", "lean2"], cwd=DATA)
+        run([PY, PKG / "branch_tree.py", "--n", "100", "--tmax", "32",
+             "--seeds", "24", "--out", "branchtree24"], cwd=DATA)
+        run([PY, "alpha_robustness.py"])
+        for n_, sd_, al in ((8, 16, "4 5 6"), (10, 16, "5 6 8"), (12, 8, "6 7 10"), (14, 8, "7 8")):
+            run([PY, "scrambler_zoo.py", "--exp", "matchgate_haar", "--n", n_, "--seeds", sd_,
+                 "--a", *al.split(), "--out", DATA / f"zoo_matchgate_haar_n{n_}.json"])
+        run([PY, PKG / "protocol_robustness.py", "--part", "bias"], cwd=DATA)
+        run([PY, PKG / "protocol_robustness.py", "--part", "asym", "--t", 0, 6, 16, 32], cwd=DATA)
+        run([PY, PKG / "protocol_robustness.py", "--part", "threshold", "--t", 2, 6, 12, 16, 32], cwd=DATA)
+        for p_ in (0, 0.001, 0.003, 0.01):
+            run([PY, PKG / "protocol_robustness.py", "--part", "depol", "--p", p_], cwd=DATA)
+            run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--p", p_,
+                 "--t", 6, 12, 16], cwd=DATA)
+        for p_ in (0.001, 0.003, 0.01):
+            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--n", 8, "--a", 4,
+                 "--t", 2, 6, 12, 16, 32, "--p", p_], cwd=DATA)
+        for p_ in (0.003, 0.01):
+            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--n", 12, "--a", 6,
+                 "--seeds", 4, "--t", 6, 16, "--gens", 0, 3, 8, 11, "--p", p_], cwd=DATA)
+        for q_ in (0.0003, 0.001):
+            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--seeds", 4,
+                 "--t", 6, 16, "--gens", 0, 3, 6, 9, "--gate-q", q_], cwd=DATA)
+        for n_ in (8, 12):                       # global blocks at other sizes
+            run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--n", n_, "--a", n_ // 2,
+                 "--p", 0, "--t", 6, 12, 16], cwd=DATA)
+        for n_ in (8, 10, 12):                   # blocks of local gates
+            for d_ in (1, 2, 4):
+                run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--n", n_, "--a", n_ // 2,
+                     "--depth", d_, "--t", 6, 12, 16], cwd=DATA)
+        for q_ in (0.00029, 0.00097):            # noise at the gates, full protocol
+            for d_ in (0, 1, 2, 4):
+                run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--depth", d_,
+                     "--t", 6, 12, 16, "--gate-q", q_], cwd=DATA)
+        run([PY, "setting_distribution.py"])
+        run([PY, "resource_frontier.py"])
 
     # ---- 1. live verification suites -----------------------------------
     if not args.skip_slow:
@@ -788,48 +833,6 @@ def main():
         print(f"  [{'OK' if ok else 'FAIL'}] figure {f}")
         if not ok:
             FAILURES.append(f)
-
-    if args.full:
-        print("\n--- FULL tier: regenerating sweeps (hours) ---")
-        run([PY, "prototype_phase_diagram.py", "--n", "8", "--seeds", "8",
-             "--mode", "both"])
-        run([PY, "prototype_lean.py", "--n", "10", "--seeds", "16",
-             "--mode", "oneshot", "--ident", "--out", "lean2"])
-        run([PY, "branch_tree.py", "--n", "100", "--tmax", "32",
-             "--seeds", "24", "--out", "branchtree24"])
-        run([PY, "alpha_robustness.py"])
-        for n_, sd_, al in ((8, 16, "4 5 6"), (10, 16, "5 6 8"), (12, 8, "6 7 10"), (14, 8, "7 8")):
-            run([PY, "scrambler_zoo.py", "--exp", "matchgate_haar", "--n", n_, "--seeds", sd_,
-                 "--a", *al.split(), "--out", DATA / f"zoo_matchgate_haar_n{n_}.json"])
-        run([PY, PKG / "protocol_robustness.py", "--part", "bias"], cwd=DATA)
-        run([PY, PKG / "protocol_robustness.py", "--part", "asym", "--t", 0, 6, 16, 32], cwd=DATA)
-        run([PY, PKG / "protocol_robustness.py", "--part", "threshold", "--t", 2, 6, 12, 16, 32], cwd=DATA)
-        for p_ in (0, 0.001, 0.003, 0.01):
-            run([PY, PKG / "protocol_robustness.py", "--part", "depol", "--p", p_], cwd=DATA)
-            run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--p", p_,
-                 "--t", 6, 12, 16], cwd=DATA)
-        for p_ in (0.001, 0.003, 0.01):
-            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--n", 8, "--a", 4,
-                 "--t", 2, 6, 12, 16, 32, "--p", p_], cwd=DATA)
-        for p_ in (0.003, 0.01):
-            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--n", 12, "--a", 6,
-                 "--seeds", 4, "--t", 6, 16, "--gens", 0, 3, 8, 11, "--p", p_], cwd=DATA)
-        for q_ in (0.0003, 0.001):
-            run([PY, PKG / "protocol_robustness.py", "--part", "contrast", "--seeds", 4,
-                 "--t", 6, 16, "--gens", 0, 3, 6, 9, "--gate-q", q_], cwd=DATA)
-        for n_ in (8, 12):                       # global blocks at other sizes
-            run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--n", n_, "--a", n_ // 2,
-                 "--p", 0, "--t", 6, 12, 16], cwd=DATA)
-        for n_ in (8, 10, 12):                   # blocks of local gates
-            for d_ in (1, 2, 4):
-                run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--n", n_, "--a", n_ // 2,
-                     "--depth", d_, "--t", 6, 12, 16], cwd=DATA)
-        for q_ in (0.00029, 0.00097):            # noise at the gates, full protocol
-            for d_ in (0, 1, 2, 4):
-                run([PY, PKG / "protocol_robustness.py", "--part", "dthresh", "--depth", d_,
-                     "--t", 6, 12, 16, "--gate-q", q_], cwd=DATA)
-        run([PY, "setting_distribution.py"])
-        run([PY, "resource_frontier.py"])
 
     print(f"\n=== reproduction {'PASSED' if not FAILURES else 'FAILED'} "
           f"({len(FAILURES)} failures) ===")

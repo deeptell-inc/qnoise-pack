@@ -7,3 +7,4 @@ dist/
 # scratch outputs from ad-hoc runs inside the package dir
 qnoise_metametrology/*.json
 qnoise_metametrology/*.png
+data/*.png
